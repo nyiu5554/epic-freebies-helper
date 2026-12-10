@@ -1,0 +1,16 @@
+[Unit]
+Description=Epic freebies Telegram bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Desktop/epic_sign/bot
+ExecStart=/usr/bin/python3 %h/Desktop/epic_sign/bot/bot.py
+Restart=always
+RestartSec=5
+StandardOutput=append:%h/.cache/epic-bot.log
+StandardError=append:%h/.cache/epic-bot.log
+
+[Install]
+WantedBy=default.target

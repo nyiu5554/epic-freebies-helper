@@ -1,0 +1,60 @@
+name: epic-freebies-helper
+
+services:
+  epic-freebies-helper:
+    image: ghcr.io/ronchy2000/epic-freebies-helper:latest
+    restart: always
+    container_name: epic-freebies-helper
+    
+    environment:
+      - TZ=Asia/Shanghai
+
+      # ----------------------------------------
+      # 核心账号配置
+      # ----------------------------------------
+      - EPIC_EMAIL=你的邮箱@example.com
+      - EPIC_PASSWORD=你的密码
+      - GEMINI_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxxxx # 使用 GLM 时可删除这一行
+
+      # ----------------------------------------
+      # LLM 提供方配置
+      # ----------------------------------------
+      - LLM_PROVIDER=gemini
+      - GEMINI_BASE_URL=https://aihubmix.com
+      - GEMINI_MODEL=gemini-2.5-pro
+      # 如果使用 GLM，请改成下面这组
+      # - LLM_PROVIDER=glm
+      # - GLM_API_KEY=your_glm_api_key
+      # - GLM_BASE_URL=https://open.bigmodel.cn/api/paas/v4
+      # - GLM_MODEL=glm-4.6v
+
+      # ----------------------------------------
+      # 运行参数
+      # ----------------------------------------
+      - ENABLE_APSCHEDULER=true
+      - BROWSER_BACKEND=auto
+      - HEADLESS=virtual
+      - BROWSER_PROXY=${BROWSER_PROXY:-}
+      
+      - DISABLE_BEZIER_TRAJECTORY=false
+      - EXECUTION_TIMEOUT=120
+      - RESPONSE_TIMEOUT=30
+      - RETRY_ON_FAILURE=false
+      - WAIT_FOR_CHALLENGE_VIEW_TO_RENDER_MS=1500
+      - CONSTRAINT_RESPONSE_SCHEMA=true
+      - CHALLENGE_CLASSIFIER_MODEL=gemini-2.5-flash
+      - IMAGE_CLASSIFIER_MODEL=gemini-2.5-pro
+      - SPATIAL_POINT_REASONER_MODEL=gemini-2.5-pro
+      - SPATIAL_PATH_REASONER_MODEL=gemini-2.5-pro
+      - IMAGE_CLASSIFIER_THINKING_BUDGET=970
+      - SPATIAL_POINT_THINKING_BUDGET=1387
+      - SPATIAL_PATH_THINKING_BUDGET=1652
+
+    volumes:
+      - "./volumes/:/app/app/volumes/"
+
+    entrypoint: [ "/usr/bin/tini", "--" ]
+    command: xvfb-run --auto-servernum --server-num=1 --server-args='-screen 0, 1920x1080x24' uv run app/deploy.py
+
+    mem_limit: 4g
+    shm_size: '2gb'
