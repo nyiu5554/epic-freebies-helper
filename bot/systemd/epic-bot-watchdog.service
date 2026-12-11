@@ -1,0 +1,7 @@
+[Unit]
+Description=Watchdog for epic-bot (restart if heartbeat is stale)
+After=epic-bot.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/epic-bot-watchdog.sh

@@ -44,6 +44,17 @@ STATE_DIR = os.path.join(os.path.expanduser("~"), ".local", "state", "epic-bot")
 LOG_PATH = os.getenv("BOT_LOG") or os.path.join(STATE_DIR, "bot.log")
 OUTBOX = os.path.join(STATE_DIR, "outbox.jsonl")
 OUTBOX_TTL = 6 * 3600
+HEARTBEAT = os.path.join(STATE_DIR, "heartbeat")
+
+
+def _touch_heartbeat() -> None:
+    """供 systemd watchdog 判断进程是否还活着。"""
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(HEARTBEAT, "w", encoding="ascii") as fh:
+            fh.write(str(int(time.time())))
+    except OSError:
+        pass
 
 TG_TOKEN = os.getenv("TG_TOKEN", "")
 TG_SECRET = os.getenv("TG_SECRET", "")
@@ -861,6 +872,7 @@ def poll_forever() -> None:
             time.sleep(5)
             continue
         _flush_outbox()
+        _touch_heartbeat()
         for update in data.get("result") or []:
             offset = update["update_id"] + 1
             threading.Thread(target=_run_handler, args=(update,), daemon=True).start()
@@ -872,6 +884,7 @@ def main() -> None:
     except OSError:
         pass
     log(f"启动：日志写入 {LOG_PATH}")
+    _touch_heartbeat()
     if not TG_TOKEN:
         raise SystemExit("缺少 TG_TOKEN（见 .env.example）")
     if not GH_TOKEN:
