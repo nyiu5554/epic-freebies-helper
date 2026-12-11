@@ -50,9 +50,13 @@
 
 ```yaml
 schedule:
-  - cron: '20 15 * * 4'   # 每周四 23:20（UTC+8），周免刷新后 20 分钟
+  - cron: '15 16 * * 4'   # 每周五 00:15（UTC+8），Epic 周四 16:00 UTC 刷新后 15 分钟
   - cron: '10 16 * * *'   # 每天 00:10（UTC+8），仅节假日窗口内生效
 ```
+
+> Epic 周免在**周四 16:00 UTC（美东 11:00）**刷新。旧配置 `20 15 * * 4`（15:20 UTC）其实早于刷新 40 分钟，抢到的是上一批，已修正。
+>
+> 另外 GitHub 的 `schedule` 会排队延迟（本仓库实测两次延迟约 16 小时），所以定时只当兜底；要求准时的话用外部 cron 调 `workflow_dispatch`。
 
 `gate` job 先判断当天是否在 **12/10 – 次年 01/10**（UTC）之间：
 
@@ -73,12 +77,28 @@ if [ "$today" -ge 1210 ] || [ "$today" -le 110 ]; then
 
 ```
 /free      查本周免费（匿名接口，不登录）
+/claimed   查看已领取台账（每个账号，按账号+游戏去重）
 /claim     触发领取
 /status    最近一次运行
 /logs      日志尾部；/logs err 只看错误
 /cancel    取消运行
 /account   账号增删（同步 EPIC_ACCOUNTS）
 ```
+
+### 已领取台账 `claimed-games.txt`
+
+每次 run 结束后由 workflow 把本轮结果追加到仓库根目录的 `claimed-games.txt` 并自动提交：
+
+```
+# date | account | game | status | url
+2026-12-11 16:14 | yi***@gmail.com | Skull and Bones Deluxe Edition | 已领取 | https://store.epicgames.com/...
+```
+
+- `account` 是脱敏邮箱，多账号时一个账号一组
+- `status`：`已领取`（本轮新领）/ `已在库`（之前就有）
+- 去重键：`账号 + 游戏 URL`，重跑不会重复写
+- 写入实现：`app/claim_ledger.py`，在 `app/deploy.py` 的 `_record_claims_to_ledger()` 调用
+- 提交步骤：workflow 末尾 `Record claimed games ledger`，`continue-on-error`，推送失败不影响领取结论
 
 ---
 
