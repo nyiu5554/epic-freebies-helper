@@ -150,3 +150,9 @@ bot/.account.json
 
 # 迁移时未纳入（历史保留在 epic-freebies-helper-fork）
 codex-records/
+
+# worker
+worker/node_modules/
+worker/.dev.vars
+worker/.wrangler/
+worker/dist/

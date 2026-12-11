@@ -1,0 +1,19 @@
+name = "epic-bot"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+# 精确触发：Epic 周四 16:00 UTC 刷新，16:15 跑；假日窗口每日 16:10 跑
+[triggers]
+crons = ["15 16 * * 4", "10 16 * * *"]
+
+[[kv_namespaces]]
+binding = "BOT_KV"
+id = "0d32a2fa9d5640f2b62405e17ef527e5"
+
+[vars]
+GH_REPO = "nyiu5554/epic-freebies-helper"
+GH_WORKFLOW = "epic-gamer.yml"
+ALLOWED_CHAT_ID = "6634735856"
+
+[observability]
+enabled = true

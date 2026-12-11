@@ -49,14 +49,19 @@
 `.github/workflows/epic-gamer.yml`
 
 ```yaml
-schedule:
-  - cron: '15 16 * * 4'   # 每周五 00:15（UTC+8），Epic 周四 16:00 UTC 刷新后 15 分钟
-  - cron: '10 16 * * *'   # 每天 00:10（UTC+8），仅节假日窗口内生效
+# 定时已迁移到 Cloudflare Worker（见 worker/README.md）
+on:
+  workflow_dispatch:   # bot / Worker Cron 触发
 ```
 
-> Epic 周免在**周四 16:00 UTC（美东 11:00）**刷新。旧配置 `20 15 * * 4`（15:20 UTC）其实早于刷新 40 分钟，抢到的是上一批，已修正。
+> Epic 周免在**周四 16:00 UTC（美东 11:00）**刷新。原 GitHub cron `20 15 * * 4`（15:20 UTC）其实早于刷新 40 分钟，已废弃。
 >
-> 另外 GitHub 的 `schedule` 会排队延迟（本仓库实测两次延迟约 16 小时），所以定时只当兜底；要求准时的话用外部 cron 调 `workflow_dispatch`。
+> GitHub 的 `schedule` 会排队延迟（本仓库实测两次延迟约 16 小时），因此定时改由 Worker Cron 精确触发：
+>
+> - `15 16 * * 4`：周四 16:15 UTC 领周免
+> - `10 16 * * *`：假日窗口每日 16:10 UTC
+>
+> 想回退到 GitHub 定时，把 workflow 里注释掉的 `schedule:` 恢复即可。
 
 `gate` job 先判断当天是否在 **12/10 – 次年 01/10**（UTC）之间：
 
