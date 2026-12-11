@@ -1608,3 +1608,12 @@
 - 处理结果：
   - 新增 `.txt` 汇总：`claimed-accounts.txt`，由每轮 run 自动生成并提交；`/accounts` 可直接查看
   - **未运行测试**（遵循仓库「测试执行不允许」约定），仅执行 `py_compile`、`tsc --noEmit` 与线上接口验证：Worker `/free`、`/claimed`、`/status`、`/accounts`、`/help` 均返回 200 并送达 Telegram；错误 secret 返回 403，非白名单 chat 静默忽略
+
+## 2026-12-11 · 区域不可领不再判失败（CN 账号）
+
+- 症状：`haimianhh` 账号登录成功但 run 失败：`Could not locate a visible purchase CTA button` → `Failed to confirm claim flow`，`0/1 succeeded`。
+- 根因判断：该账号为 Epic 中国区（订单历史 `currency=CNY`）。Epic 接口对比：`country=US` 本周有 Skull and Bones Deluxe，`country=CN` 没有该 0 折促销，所以商品页没有 `Get` 按钮；原逻辑把「无 CTA 且订单历史无该 offer」判为未确认失败。
+- 变更文件：
+  - `app/services/epic_games_service.py`：新增 `COUNTRY_BY_CURRENCY`、`fetch_free_titles_for_country()`；订单历史同步时记录币种并推断 `account_country`；新增 `_drop_region_unavailable()`，账号区域没有的促销跳过并记入 `region_skipped`
+  - `app/services/epic_collection_summary_service.py`：把 `region_skipped` 从 `all_promotions` / `pending_promotions` / `previously_claimed` 中剔除，避免汇总显示未确认
+- 处理结果：区域无该促销时记录「本周该账号所在区域（CN）无可领游戏，跳过」并正常结束；不再抛 `Failed to confirm claim flow`。区域查询失败时保持原行为（不做过滤）。未运行仓库测试（遵循约定），仅 `py_compile` 静态校验。

@@ -9,6 +9,7 @@ import json
 import re
 import time
 from contextlib import suppress
+from datetime import datetime, timezone
 from json import JSONDecodeError
 from typing import List
 
@@ -277,6 +278,53 @@ def get_promotions() -> List[PromotionGame]:
     return promotions
 
 
+# 订单历史币种 → 商店国家（只映射高置信度币种；未知则不做区域过滤）
+COUNTRY_BY_CURRENCY = {
+    "CNY": "CN",
+    "USD": "US",
+    "TWD": "TW",
+    "JPY": "JP",
+    "KRW": "KR",
+    "HKD": "HK",
+    "GBP": "GB",
+    "CAD": "CA",
+    "AUD": "AU",
+    "BRL": "BR",
+    "RUB": "RU",
+    "INR": "IN",
+    "SGD": "SG",
+    "MXN": "MX",
+}
+
+
+def fetch_free_titles_for_country(country: str) -> set[str] | None:
+    """返回该国家当前 0 折游戏标题集合；请求失败返回 None（未知，不据此过滤）。"""
+    try:
+        resp = httpx.get(
+            URL_PROMOTIONS,
+            params={"locale": "en-US", "country": country, "allowCountries": country},
+            timeout=20,
+        )
+        data = resp.json()
+    except Exception as err:  # noqa: BLE001
+        logger.warning("Failed to load promotions for country={} | error={!r}", country, err)
+        return None
+
+    now = datetime.now(timezone.utc)
+    titles: set[str] = set()
+    with suppress(KeyError, TypeError, ValueError):
+        for element in data["data"]["Catalog"]["searchStore"]["elements"]:
+            for offer in (element.get("promotions") or {}).get("promotionalOffers") or []:
+                for promo in offer.get("promotionalOffers") or []:
+                    if promo["discountSetting"]["discountPercentage"] != 0:
+                        continue
+                    start = datetime.fromisoformat(promo["startDate"].replace("Z", "+00:00"))
+                    end = datetime.fromisoformat(promo["endDate"].replace("Z", "+00:00"))
+                    if start <= now < end:
+                        titles.add((element.get("title") or "").strip().lower())
+    return titles
+
+
 class EpicAgent:
     def __init__(self, page: Page):
         self.page = page
@@ -286,6 +334,9 @@ class EpicAgent:
         self._orders: List[OrderItem] = []
         self._namespaces: List[str] = []
         self._cookies = None
+        self._currency: str | None = None
+        self.account_country: str | None = None
+        self.region_skipped: List[PromotionGame] = []
 
     def _needs_privacy_policy_correction(self) -> bool:
         return "/id/login/correction/privacy-policy" in self.page.url
@@ -438,6 +489,11 @@ class EpicAgent:
             self._orders = []
             return False
         self._orders = completed_orders
+        with suppress(Exception):
+            self._currency = (
+                (data["orders"][0].get("total") or {}).get("currency") or ""
+            ).upper()
+            self.account_country = COUNTRY_BY_CURRENCY.get(self._currency)
         return True
 
     async def refresh_order_namespaces(self) -> set[str]:
@@ -447,6 +503,27 @@ class EpicAgent:
             raise RuntimeError("Failed to load Epic order history")
         self._namespaces = [order.namespace for order in self._orders]
         return set(self._namespaces)
+
+    def _drop_region_unavailable(self) -> None:
+        """账号所在商店国家没有的促销直接跳过，避免“无购买按钮”被判成失败。"""
+        if not self.account_country or not self._promotions:
+            return
+        titles = fetch_free_titles_for_country(self.account_country)
+        if titles is None:  # 查询失败，保持原行为，不误跳
+            return
+        kept: List[PromotionGame] = []
+        for promotion in self._promotions:
+            if (promotion.title or "").strip().lower() in titles:
+                kept.append(promotion)
+                continue
+            self.region_skipped.append(promotion)
+            logger.warning(
+                "Region {} does not offer this promotion; skipping | title={} | currency={}",
+                self.account_country,
+                promotion.title,
+                self._currency,
+            )
+        self._promotions = kept
 
     async def _check_orders(self):
         # 订单历史接口是唯一可信的会话探针：商店页 egs-navigation@isloggedin 由 refresh token
@@ -520,8 +597,17 @@ class EpicAgent:
         if not self._promotions:
             await self._check_orders()
 
+        self._drop_region_unavailable()
+
         if not self._promotions:
-            logger.success("All week-free games are already in the library")
+            if self.region_skipped:
+                logger.success(
+                    "本周该账号所在区域（{}）无可领游戏，跳过 | skipped={}",
+                    self.account_country,
+                    ", ".join((p.title or "?") for p in self.region_skipped),
+                )
+            else:
+                logger.success("All week-free games are already in the library")
             return
 
         for p in self._promotions:

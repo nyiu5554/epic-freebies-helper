@@ -141,6 +141,14 @@ async def collect_epic_games_with_summary(agent: EpicAgent) -> CollectionSummary
             )
         raise EpicCollectionSummaryError(str(err), summary) from err
 
+    # 账号所在区域没有的促销：从统计里剔除，避免报成“未确认/失败”
+    region_skipped = getattr(agent, "region_skipped", [])
+    if region_skipped:
+        skipped_keys = {_promotion_key(p) for p in region_skipped}
+        all_promotions = [p for p in all_promotions if _promotion_key(p) not in skipped_keys]
+        pending_promotions = [p for p in pending_promotions if _promotion_key(p) not in skipped_keys]
+        previously_claimed = [p for p in previously_claimed if _promotion_key(p) not in skipped_keys]
+
     try:
         after_namespaces = await agent.refresh_order_namespaces()
     except Exception as err:
