@@ -254,7 +254,7 @@ const cmdClaimed: Command = async (env, chatId, msgId, arg) => {
   }
 };
 
-async function claimPrecheck(env: Env): Promise<string | null> {
+async function claimPrecheck(env: Env, account = ""): Promise<string | null> {
   const data = await gh(env, "GET", `/repos/${repo(env)}/actions/runs?per_page=3`);
   const runs: any[] = data?.workflow_runs ?? [];
   const active = runs.find((r) => r.status === "in_progress" || r.status === "queued");
@@ -264,6 +264,7 @@ async function claimPrecheck(env: Env): Promise<string | null> {
 
   const { current } = await fetchFreeGames();
   if (!current.length) return "📭 本周没有可领取的免费游戏";
+  if (account) return null; // 指定账号时不做全局「已领过」判断
   if (!runs.length) return null;
 
   const last = runs[0];
@@ -283,10 +284,14 @@ async function claimPrecheck(env: Env): Promise<string | null> {
 }
 
 const cmdClaim: Command = async (env, chatId, msgId, arg) => {
-  const force = ["force", "强制", "重跑"].includes(arg.trim().toLowerCase());
+  const tokens = arg.trim().split(/\s+/).filter(Boolean);
+  const forceTokens = new Set(["force", "强制", "重跑"]);
+  const force = tokens.some((t) => forceTokens.has(t.toLowerCase()));
+  const account = tokens.find((t) => !forceTokens.has(t.toLowerCase())) ?? "";
+
   if (!force) {
     try {
-      const skip = await claimPrecheck(env);
+      const skip = await claimPrecheck(env, account);
       if (skip) {
         await tgSend(env, chatId, skip, msgId);
         return;
@@ -305,10 +310,16 @@ const cmdClaim: Command = async (env, chatId, msgId, arg) => {
   await env.BOT_KV.put("claim:last", String(Date.now() / 1000), { expirationTtl: 3600 });
 
   try {
-    await gh(env, "POST", `/repos/${repo(env)}/actions/workflows/${workflow(env)}/dispatches`, {
-      ref: "master",
-    });
-    await tgSend(env, chatId, "🚀 已触发领取任务\n结果会在跑完后自动推送到这里（约 10–20 分钟）", msgId);
+    const body: Record<string, unknown> = { ref: "master" };
+    if (account) body.inputs = { account };
+    await gh(env, "POST", `/repos/${repo(env)}/actions/workflows/${workflow(env)}/dispatches`, body);
+    const suffix = account ? `\n账号：<code>${esc(account)}</code>` : "";
+    await tgSend(
+      env,
+      chatId,
+      `🚀 已触发领取任务${suffix}\n结果会在跑完后自动推送到这里（约 5–20 分钟）`,
+      msgId,
+    );
   } catch (err) {
     await tgSend(env, chatId, `❌ 触发失败\n<code>${esc(err)}</code>`, msgId);
   }
@@ -503,6 +514,7 @@ const cmdHelp: Command = async (env, chatId, msgId) => {
       "/accounts — 按账号汇总（哪些账号领了哪些）\n" +
       "/claim — 触发领取\n" +
       "/claim force — 强制重跑\n" +
+      "/claim 账号 — 只领指定账号（邮箱或片段）\n" +
       "/status — 最近一次运行\n" +
       "/logs — 日志尾部（/logs err 只看错误）\n" +
       "/cancel — 取消任务\n" +

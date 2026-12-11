@@ -21,6 +21,7 @@ Worker Cron ──dispatch──▶ GitHub Actions（16:15 UTC 周四 + 假日�
 | `/accounts` | 按账号汇总：每个账号领了几款、最近一次 |
 | `/claim` | 触发领取（precheck 去重 + 60s 冷却） |
 | `/claim force` | 强制重跑 |
+| `/claim 账号` | 只领指定账号（邮箱或片段，传给 workflow 的 `account` 输入） |
 | `/status` | 最近一次运行 |
 | `/logs` `/logs err` | 日志尾部 / 只看错误 |
 | `/cancel` | 取消运行中的任务 |
