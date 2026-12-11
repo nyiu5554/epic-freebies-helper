@@ -425,6 +425,74 @@ const cmdAccount: Command = async (env, chatId, msgId) => {
   await tgSend(env, chatId, "👤 账号管理仍在本地 bot 上执行（需加密 GitHub secret）。\n在 Worker 上可用：/free /claimed /claim /status /logs /cancel", msgId);
 };
 
+function aggregateAccounts(rows: string[]): string[] {
+  const map = new Map<
+    string,
+    { total: number; claimed: number; owned: number; last: string; games: string[] }
+  >();
+  for (const row of rows) {
+    const parts = row.split("|").map((x) => x.trim());
+    if (parts.length < 4) continue;
+    const [date, account, game, status] = parts;
+    const g = map.get(account) ?? { total: 0, claimed: 0, owned: 0, last: "", games: [] };
+    g.total += 1;
+    if (status === "已领取") g.claimed += 1;
+    else g.owned += 1;
+    if (date > g.last) g.last = date;
+    if (game && !g.games.includes(game)) g.games.push(game);
+    map.set(account, g);
+  }
+  return [...map.entries()].map(([account, g]) => {
+    const games = g.games.slice(0, 8).join("; ") + (g.games.length > 8 ? " …" : "");
+    return `${account} | ${g.total} | ${g.claimed} | ${g.owned} | ${g.last} | ${games}`;
+  });
+}
+
+const cmdAccounts: Command = async (env, chatId, msgId) => {
+  try {
+    const base = `https://raw.githubusercontent.com/${repo(env)}/master`;
+    const bust = `?t=${Math.floor(Date.now() / 60000)}`;
+    let rows: string[] = [];
+    const summary = await fetch(`${base}/claimed-accounts.txt${bust}`, {
+      headers: { "User-Agent": "epic-bot-worker/1.0" },
+      signal: AbortSignal.timeout(20000),
+    });
+    if (summary.ok) {
+      rows = (await summary.text())
+        .split("\n")
+        .map((x) => x.trim())
+        .filter((x) => x && !x.startsWith("#"));
+    } else {
+      // 兼容：汇总文件还没生成时，从明细现场汇总
+      const ledger = await fetch(`${base}/claimed-games.txt${bust}`, {
+        headers: { "User-Agent": "epic-bot-worker/1.0" },
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!ledger.ok) throw new Error(`HTTP ${ledger.status}`);
+      const detail = (await ledger.text())
+        .split("\n")
+        .map((x) => x.trim())
+        .filter((x) => x && !x.startsWith("#"));
+      rows = aggregateAccounts(detail);
+    }
+
+    if (!rows.length) {
+      await tgSend(env, chatId, "📭 还没有账号领取记录", msgId);
+      return;
+    }
+    let body = rows.map(esc).join("\n");
+    if (body.length > 3300) body = "…（已截断）\n" + body.slice(-3300);
+    await tgSend(
+      env,
+      chatId,
+      `👥 <b>账号领取汇总</b>（${rows.length} 个账号）\n<pre>${body}</pre>`,
+      msgId,
+    );
+  } catch (err) {
+    await tgSend(env, chatId, `❌ 汇总读取失败\n<code>${esc(err)}</code>`, msgId);
+  }
+};
+
 const cmdHelp: Command = async (env, chatId, msgId) => {
   await tgSend(
     env,
@@ -432,6 +500,7 @@ const cmdHelp: Command = async (env, chatId, msgId) => {
     "🤖 <b>Epic 领取助手（Worker）</b>\n\n" +
       "/free — 查本周免费游戏\n" +
       "/claimed — 已领取台账（可加关键词）\n" +
+      "/accounts — 按账号汇总（哪些账号领了哪些）\n" +
       "/claim — 触发领取\n" +
       "/claim force — 强制重跑\n" +
       "/status — 最近一次运行\n" +
@@ -450,6 +519,10 @@ const ALIASES: Record<string, Command> = {
   "/已领": cmdClaimed,
   "/已領": cmdClaimed,
   "/台账": cmdClaimed,
+  "/accounts": cmdAccounts,
+  "/账户": cmdAccounts,
+  "/賬戶": cmdAccounts,
+  "/账号领取": cmdAccounts,
   "/claim": cmdClaim,
   "/领取": cmdClaim,
   "/status": cmdStatus,

@@ -24,7 +24,7 @@ from loguru import logger
 from pytz import timezone
 
 from accounts import get_epic_accounts_raw, mask_email, parse_multi_accounts, swap_account
-from claim_ledger import record_claims
+from claim_ledger import record_claims, summarize_ledger
 from services.epic_authorization_service import EpicAuthorization
 from services.browser_context import open_browser_context, resolve_headless_mode
 from services.epic_collection_summary_service import collect_epic_games_with_summary
@@ -77,11 +77,15 @@ def _record_claims_to_ledger(summary, account_label: str | None) -> None:
         return
     try:
         added = record_claims(CLAIM_LEDGER_PATH, account, entries)
+        accounts = summarize_ledger(
+            CLAIM_LEDGER_PATH, CLAIM_LEDGER_PATH.with_name("claimed-accounts.txt")
+        )
         if added:
             logger.success(
-                "Claim ledger updated | account={} new_rows={} file={}",
+                "Claim ledger updated | account={} new_rows={} accounts={} file={}",
                 account,
                 added,
+                accounts,
                 CLAIM_LEDGER_PATH,
             )
     except Exception as err:  # 台账失败不能影响领取结果

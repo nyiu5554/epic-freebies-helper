@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 HEADER = "# date | account | game | status | url"
+ACCOUNTS_HEADER = "# account | total | claimed | in_library | last | games"
 
 
 def _parse_key(line: str) -> str | None:
@@ -73,3 +74,44 @@ def record_claims(
         ledger.parent.mkdir(parents=True, exist_ok=True)
         ledger.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return added
+
+
+def summarize_ledger(ledger_path: str | Path, out_path: str | Path) -> int:
+    """按账号汇总台账，写出 claimed-accounts.txt，返回账号数。"""
+    ledger = Path(ledger_path)
+    groups: dict[str, dict] = {}
+
+    if ledger.exists():
+        for raw in ledger.read_text(encoding="utf-8").splitlines():
+            if not raw.strip() or raw.startswith("#") or "|" not in raw:
+                continue
+            parts = [p.strip() for p in raw.split("|")]
+            if len(parts) < 4:
+                continue
+            date, account, game, status = parts[0], parts[1], parts[2], parts[3]
+            group = groups.setdefault(
+                account, {"total": 0, "claimed": 0, "owned": 0, "last": "", "games": []}
+            )
+            group["total"] += 1
+            if status == "已领取":
+                group["claimed"] += 1
+            else:
+                group["owned"] += 1
+            group["last"] = max(group["last"], date)
+            if game and game not in group["games"]:
+                group["games"].append(game)
+
+    lines = [ACCOUNTS_HEADER]
+    for account, group in groups.items():
+        games = "; ".join(group["games"][:8])
+        if len(group["games"]) > 8:
+            games += " …"
+        lines.append(
+            f"{account} | {group['total']} | {group['claimed']} | "
+            f"{group['owned']} | {group['last']} | {games}"
+        )
+
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return len(groups)

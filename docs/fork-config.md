@@ -83,6 +83,7 @@ if [ "$today" -ge 1210 ] || [ "$today" -le 110 ]; then
 ```
 /free      查本周免费（匿名接口，不登录）
 /claimed   查看已领取台账（每个账号，按账号+游戏去重）
+/accounts  按账号汇总（每个账号领了几款、最近一次）
 /claim     触发领取
 /status    最近一次运行
 /logs      日志尾部；/logs err 只看错误

@@ -18,6 +18,7 @@ Worker Cron ──dispatch──▶ GitHub Actions（16:15 UTC 周四 + 假日�
 |---|---|
 | `/free` | 本周免费游戏 |
 | `/claimed` | 已领取台账（可加关键词过滤） |
+| `/accounts` | 按账号汇总：每个账号领了几款、最近一次 |
 | `/claim` | 触发领取（precheck 去重 + 60s 冷却） |
 | `/claim force` | 强制重跑 |
 | `/status` | 最近一次运行 |

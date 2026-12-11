@@ -281,13 +281,13 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
-          if [ ! -s claimed-games.txt ]; then
-            echo "claimed-games.txt 不存在或为空，跳过"
+          if [ ! -s claimed-games.txt ] && [ ! -s claimed-accounts.txt ]; then
+            echo "台账文件不存在或为空，跳过"
             exit 0
           fi
           git config user.name "epic-claim-bot"
           git config user.email "actions@users.noreply.github.com"
-          git add claimed-games.txt
+          git add claimed-games.txt claimed-accounts.txt
           if git diff --cached --quiet; then
             echo "台账无变化"
             exit 0

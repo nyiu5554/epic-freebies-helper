@@ -488,6 +488,70 @@ def cmd_claimed(chat_id: int, msg_id: int, arg: str = "") -> None:
     tg_send(chat_id, f"{head}\n<pre>{body}</pre>", msg_id)
 
 
+RAW_ACCOUNTS_URL = f"https://raw.githubusercontent.com/{REPO}/master/claimed-accounts.txt"
+
+
+def _aggregate_accounts(rows: list[str]) -> list[str]:
+    """从明细台账现场汇总（汇总文件缺失时的兜底）。"""
+    groups: dict[str, dict] = {}
+    order: list[str] = []
+    for row in rows:
+        parts = [p.strip() for p in row.split("|")]
+        if len(parts) < 4:
+            continue
+        date, account, game, status = parts[0], parts[1], parts[2], parts[3]
+        group = groups.get(account)
+        if group is None:
+            group = {"total": 0, "claimed": 0, "owned": 0, "last": "", "games": []}
+            groups[account] = group
+            order.append(account)
+        group["total"] += 1
+        if status == "已领取":
+            group["claimed"] += 1
+        else:
+            group["owned"] += 1
+        group["last"] = max(group["last"], date)
+        if game and game not in group["games"]:
+            group["games"].append(game)
+    return [
+        f"{account} | {g['total']} | {g['claimed']} | {g['owned']} | {g['last']} | "
+        + "; ".join(g["games"][:8])
+        + (" …" if len(g["games"]) > 8 else "")
+        for account in order
+        for g in (groups[account],)
+    ]
+
+
+def _fetch_text(url: str) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": "epic-bot/1.0"})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return resp.read().decode("utf-8", "replace")
+
+
+def cmd_accounts(chat_id: int, msg_id: int, arg: str = "") -> None:
+    """按账号汇总：每个账号领了几款、最近一次、游戏名。"""
+    try:
+        try:
+            text = _fetch_text(RAW_ACCOUNTS_URL)
+            rows = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+        except Exception:
+            detail = _fetch_text(RAW_LEDGER_URL)
+            rows = _aggregate_accounts(
+                [ln.strip() for ln in detail.splitlines() if ln.strip() and not ln.startswith("#")]
+            )
+    except Exception as err:  # noqa: BLE001
+        tg_send(chat_id, f"❌ 汇总读取失败\n<code>{html.escape(str(err))}</code>", msg_id)
+        return
+
+    if not rows:
+        tg_send(chat_id, "📭 还没有账号领取记录", msg_id)
+        return
+    body = "\n".join(html.escape(r) for r in rows)
+    if len(body) > 3300:
+        body = "…（已截断）\n" + body[-3300:]
+    tg_send(chat_id, f"👥 <b>账号领取汇总</b>（{len(rows)} 个账号）\n<pre>{body}</pre>", msg_id)
+
+
 def cmd_logs(chat_id: int, msg_id: int, arg: str = "") -> None:
     try:
         run = _latest_run()
@@ -548,6 +612,7 @@ HELP_TEXT = (
     "🤖 <b>Epic 领取助手</b>\n\n"
     "/free — 查本周免费游戏（不登录，零风险）\n"
     "/claimed — 查看已领取台账（/claimed 关键词 可过滤）\n"
+    "/accounts — 按账号汇总（哪个账号领了哪些）\n"
     "/claim — 触发领取（已领过会自动跳过）\n"
     "/claim force — 强制重跑\n"
     "/status — 查看最近一次运行状态\n"
@@ -559,7 +624,7 @@ HELP_TEXT = (
     "/account del 序号 — 删除一个账号\n"
     "/account set 邮箱 密码 — 只保留这一个\n"
     "/help — 显示这条帮助\n\n"
-    "中文别名同样可用：/领取 /状态 /日志 /取消 /免费 /已领 /账号"
+    "中文别名同样可用：/领取 /状态 /日志 /取消 /免费 /已领 /账户 /账号"
 )
 
 ACCOUNTS_FILE = os.path.join(ROOT, ".accounts.json")
@@ -761,6 +826,7 @@ ALIASES = {
     "/claim": cmd_claim, "/领取": cmd_claim,
     "/free": cmd_free, "/免费": cmd_free,
     "/claimed": cmd_claimed, "/已领": cmd_claimed, "/已領": cmd_claimed, "/台账": cmd_claimed,
+    "/accounts": cmd_accounts, "/账户": cmd_accounts, "/賬戶": cmd_accounts, "/账号领取": cmd_accounts,
     "/status": cmd_status, "/状态": cmd_status,
     "/logs": cmd_logs, "/日志": cmd_logs,
     "/cancel": cmd_cancel, "/取消": cmd_cancel,

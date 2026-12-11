@@ -1593,3 +1593,18 @@
   - **CI 与配置（#39 / #42 / #43）**：工作流固定 `runs-on: ubuntu-24.04`，采纳 PR #27 的 `concurrency` 互斥组防止同账号并发认证，并完善 Actions 失败摘要分类与最近脱敏错误行展示；`EpicSettings` 覆写 `validate_api_key` 允许空值，由 `llm_configuration_error` 输出明确的 Secrets/Variables 配置诊断。
   - **运行时与 PR 收口（PR #34 / #37 / #38 / #30）**：修正 PR #34 中 `self.epic_games._capture_purchase_debug` 调用路径与多账号选择器匹配优先级；PC 订单预检同步改为 `offerId` 优先匹配；清理 3 处 `is_visible(timeout=...)`；为 Camoufox 增加 `UnknownProperty` 属性过滤保护与降级识别；GLM 点选兼容拆分元组字符串列表；`hcaptcha_adapter` 为 `/checkcaptcha/` 处理增加按实例加锁与已入队 `pass` 保护（不整体合入存在冲突与回归风险的 PR #27）。
   - **验证结果**（经用户授权运行本地单元测试）：在无任何 API Key 的干净环境下执行 `EPIC_BROWSER_SMOKE=1 .venv/bin/python -m pytest -q`，全部 **128 passed**（含脱敏测试、0 元/购物车护栏、配置测试、移动端/会话测试，以及 Playwright Firefox 与 Camoufox 本地离线 HTML 浏览器 Smoke 测试）；`scripts/check_hcaptcha_contract.py`、`ruff check`、变更文件 `black --check -C -l 100`、`py_compile`、workflow YAML 校验和 `git diff --check` 全部通过。未执行线上真实 Epic 账号登录与 hCaptcha 求解，需推送后或本地配置 `.env` 进行端到端验证。
+
+## 2026-12-11 · 按账号领取汇总 + Cloudflare Worker 迁移
+
+- 症状/需求：需要在 Telegram 里直接看到「哪些账号领了哪些游戏」；同时 bot 原先依赖本机 systemd 常驻，关机即不可用。
+- 根因/判断：`claimed-games.txt` 只有逐行明细，缺少按账号聚合视图；指令层是本地长轮询进程，天然依赖主机在线。领取本体在 GitHub Actions，可保持不变。
+- 变更文件：
+  - `app/claim_ledger.py`：新增 `summarize_ledger()`，从明细生成 `claimed-accounts.txt`（账号 / 总数 / 已领取 / 已在库 / 最近 / 游戏列表）
+  - `app/deploy.py`：每轮写台账后同步刷新汇总文件
+  - `.github/workflows/epic-gamer.yml`：台账提交步骤同时提交两个文件；定时改由 Worker Cron 触发（GitHub cron 实测延迟约 16 小时）
+  - `bot/bot.py`：新增 `/accounts`（`/账户`）指令，汇总文件缺失时从明细现场聚合
+  - `worker/`：新增 Cloudflare Worker 版 bot（`/tg` webhook + KV 去重 + Cron 触发）
+  - `docs/fork-config.md`、`bot/README.md`、`worker/README.md`
+- 处理结果：
+  - 新增 `.txt` 汇总：`claimed-accounts.txt`，由每轮 run 自动生成并提交；`/accounts` 可直接查看
+  - **未运行测试**（遵循仓库「测试执行不允许」约定），仅执行 `py_compile`、`tsc --noEmit` 与线上接口验证：Worker `/free`、`/claimed`、`/status`、`/accounts`、`/help` 均返回 200 并送达 Telegram；错误 secret 返回 403，非白名单 chat 静默忽略
