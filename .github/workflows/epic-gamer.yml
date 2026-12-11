@@ -2,6 +2,11 @@ name: Epic Awesome Gamer (Scheduled)
 
 on:
   workflow_dispatch: # 手动触发 / bot / Worker Cron
+    inputs:
+      account:
+        description: "只跑指定账号（邮箱或片段，留空=全部）"
+        required: false
+        default: ""
   # 定时已迁移到 Cloudflare Worker（精确到分钟；GitHub cron 实测会延迟十几小时）：
   #   Worker: 15 16 * * 4（周四 16:15 UTC）+ 10 16 * * *（假日窗口每日）
   # 如需回退到 GitHub 定时，取消下面注释即可。
@@ -140,6 +145,15 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PYTHONPATH: app
         run: |
+          if [ -n "${{ inputs.account }}" ]; then
+            filtered=$(printf '%s\n' "$EPIC_ACCOUNTS" | grep -iF -- "${{ inputs.account }}" || true)
+            if [ -z "$filtered" ]; then
+              echo "❌ EPIC_ACCOUNTS 里没有匹配 '${{ inputs.account }}' 的账号"
+              exit 1
+            fi
+            export EPIC_ACCOUNTS="$filtered"
+            echo "🎯 只跑账号：${{ inputs.account }}"
+          fi
           echo "🚀 启动定时领取任务（支持 Gemini/AiHubMix/GLM）..."
           xvfb-run --auto-servernum --server-num=1 --server-args='-screen 0, 1920x1080x24' uv run app/deploy.py
 
