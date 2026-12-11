@@ -3,13 +3,16 @@ name: Epic Awesome Gamer (Scheduled)
 on:
   workflow_dispatch: # 手动触发
   schedule:
-    # 每周四 UTC 15:20 运行一次（北京时间周四 23:20）
-    # 该时间点放在 Epic 周免刷新之后，避免过早触发。
-    - cron: '20 15 * * 4'
+    # 每周四 UTC 16:15 运行（北京时间周五 00:15）。
+    # Epic 周免在周四 16:00 UTC（美东 11:00）刷新，留 15 分钟给上架。
+    - cron: '15 16 * * 4'
     # 节假日窗口内每天 UTC 16:10（北京时间 00:10）跑一次。
     # Epic 冬季假日特卖每天 16:00 UTC 换新一款，紧跟刷新点，否则会慢一天。
     # 非节假日时由 gate job 直接跳过，不消耗运行时间。
     - cron: '10 16 * * *'
+
+permissions:
+  contents: write
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -272,3 +275,26 @@ jobs:
           name: epic-screenshots-${{ github.run_id }}
           path: app/volumes/screenshots/
           retention-days: 7
+
+      # 把本次「已领取 / 已在库」按账号追加到 claimed-games.txt 并提交回仓库。
+      # 台账只做记录，push 失败不影响领取结论。
+      - name: Record claimed games ledger
+        if: always()
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          if [ ! -s claimed-games.txt ]; then
+            echo "claimed-games.txt 不存在或为空，跳过"
+            exit 0
+          fi
+          git config user.name "epic-claim-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add claimed-games.txt
+          if git diff --cached --quiet; then
+            echo "台账无变化"
+            exit 0
+          fi
+          git commit -m "chore(ledger): record claimed games [skip ci]"
+          git pull --rebase --autostash origin "${GITHUB_REF_NAME:-master}"
+          git push
+

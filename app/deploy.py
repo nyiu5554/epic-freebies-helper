@@ -12,9 +12,11 @@ using browser automation and scheduling capabilities.
 
 import asyncio
 import json
+import os
 import signal
 from contextlib import suppress
 from datetime import datetime
+from pathlib import Path
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -22,6 +24,7 @@ from loguru import logger
 from pytz import timezone
 
 from accounts import get_epic_accounts_raw, mask_email, parse_multi_accounts, swap_account
+from claim_ledger import record_claims
 from services.epic_authorization_service import EpicAuthorization
 from services.browser_context import open_browser_context, resolve_headless_mode
 from services.epic_collection_summary_service import collect_epic_games_with_summary
@@ -49,6 +52,38 @@ init_log(
 # Default timezone for scheduling operations
 TIMEZONE = timezone("Asia/Shanghai")
 RATE_LIMITED_OUTCOME = "rate_limited"
+
+# 已领取台账：仓库根目录的 claimed-games.txt，由 workflow 提交回仓库
+CLAIM_LEDGER_PATH = Path(os.getenv("CLAIM_LEDGER_PATH", "claimed-games.txt"))
+
+
+def _record_claims_to_ledger(summary, account_label: str | None) -> None:
+    """把本次「新领」「已在库」的游戏按账号写入台账（自动去重）。"""
+    if summary is None:
+        return
+    account = account_label or mask_email((settings.EPIC_EMAIL or "").strip()) or "unknown"
+    entries = [
+        {"title": p.title, "url": p.url, "status": "已领取"}
+        for p in getattr(summary, "newly_claimed_promotions", [])
+    ]
+    entries += [
+        {"title": p.title, "url": p.url, "status": "已在库"}
+        for p in getattr(summary, "previously_claimed_promotions", [])
+    ]
+    if not entries:
+        return
+    try:
+        added = record_claims(CLAIM_LEDGER_PATH, account, entries)
+        if added:
+            logger.success(
+                "Claim ledger updated | account={} new_rows={} file={}",
+                account,
+                added,
+                CLAIM_LEDGER_PATH,
+            )
+    except Exception as err:  # 台账失败不能影响领取结果
+        logger.warning("Failed to update claim ledger | error={!r}", err)
+
 
 
 def _is_free_game_rate_limit_error(err: Exception) -> bool:
@@ -167,6 +202,8 @@ async def execute_browser_tasks_with_notification(
             )
             return RATE_LIMITED_OUTCOME
         raise
+
+    _record_claims_to_ledger(summary, account_label)
 
     if notifications_enabled:
         await _deliver_collection_summary(summary, account_label=account_label)

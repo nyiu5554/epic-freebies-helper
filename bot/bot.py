@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -39,6 +40,11 @@ def load_env(path: str = os.path.join(ROOT, ".env")) -> None:
 
 load_env()
 
+STATE_DIR = os.path.join(os.path.expanduser("~"), ".local", "state", "epic-bot")
+LOG_PATH = os.getenv("BOT_LOG") or os.path.join(STATE_DIR, "bot.log")
+OUTBOX = os.path.join(STATE_DIR, "outbox.jsonl")
+OUTBOX_TTL = 6 * 3600
+
 TG_TOKEN = os.getenv("TG_TOKEN", "")
 TG_SECRET = os.getenv("TG_SECRET", "")
 GH_TOKEN = os.getenv("GH_TOKEN", "")
@@ -55,6 +61,21 @@ BOT_MODE = os.getenv("BOT_MODE", "poll").strip().lower()
 _last_claim_ts = 0.0
 _claim_lock = threading.Lock()
 
+
+def log(*args, **kwargs) -> None:
+    """带时间戳输出到 stdout 和 ~/.local/state/epic-bot/bot.log（>2MB 轮转）。"""
+    msg = " ".join(str(a) for a in args)
+    line = f"{datetime.now().astimezone().strftime('%Y-%m-%d %H:%M:%S')} {msg}"
+    print(line, flush=True)
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        if os.path.exists(LOG_PATH) and os.path.getsize(LOG_PATH) > 2 * 1024 * 1024:
+            os.replace(LOG_PATH, LOG_PATH + ".1")
+        with open(LOG_PATH, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        pass
+
 FREE_API_HOSTS = (
     "https://store-site-backend-static.ak.epicgames.com",
     "https://store-site-backend-static-ipv4.ak.epicgames.com",
@@ -63,31 +84,147 @@ FREE_API_PATH = "/freeGamesPromotions?locale=en-US&country=US&allowCountries=US"
 
 
 # ---------------------------------------------------------------- HTTP 工具
-def http_json(url: str, data: dict | None = None, headers: dict | None = None, timeout: int = 20):
+def http_json(url: str, data: dict | None = None, headers: dict | None = None,
+              timeout: int = 20, retries: int = 3):
+    """GET/POST JSON。网络错误与 5xx/429 自动退避重试，其余 4xx 直接抛出。"""
     body = json.dumps(data).encode() if data is not None else None
-    req = urllib.request.Request(url, data=body, method="POST" if body else "GET")
-    req.add_header("User-Agent", "epic-bot/1.0")
-    if body:
-        req.add_header("Content-Type", "application/json")
-    for k, v in (headers or {}).items():
-        req.add_header(k, v)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read()
-    return json.loads(raw) if raw else {}
+    last: Exception | None = None
+    for attempt in range(retries):
+        req = urllib.request.Request(url, data=body, method="POST" if body else "GET")
+        req.add_header("User-Agent", "epic-bot/1.0")
+        if body:
+            req.add_header("Content-Type", "application/json")
+        for k, v in (headers or {}).items():
+            req.add_header(k, v)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+            return json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as err:
+            if err.code != 429 and 400 <= err.code < 500:
+                raise
+            last = err
+        except Exception as err:  # noqa: BLE001
+            last = err
+        if attempt + 1 < retries:
+            time.sleep(1.5 * (attempt + 1))
+    raise last if last else RuntimeError("http_json failed")
+
+
+def _tg_post(payload: dict, timeout: int = 20) -> dict:
+    return http_json(
+        f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", payload, timeout=timeout
+    )
+
+
+def _outbox_push(payload: dict) -> None:
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(OUTBOX, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": time.time(), "payload": payload}, ensure_ascii=False) + "\n")
+    except OSError as err:
+        log(f"[warn] outbox write failed: {err}")
+
+
+def _flush_outbox() -> None:
+    """轮询正常时补发此前发送失败的回复；超过 6 小时的直接丢弃。"""
+    if not os.path.exists(OUTBOX):
+        return
+    now = time.time()
+    pending: list[dict] = []
+    try:
+        with open(OUTBOX, encoding="utf-8") as fh:
+            for raw in fh:
+                if not raw.strip():
+                    continue
+                item = json.loads(raw)
+                if "payload" in item:
+                    age = now - float(item.get("ts") or 0)
+                    if age > OUTBOX_TTL:
+                        log(f"[outbox] drop stale ({int(age // 60)}min): {str(item['payload'].get('text', ''))[:30]}")
+                        continue
+                    pending.append(item["payload"])
+                else:  # 兼容旧格式
+                    pending.append(item)
+    except (OSError, ValueError):
+        return
+    if not pending:
+        try:
+            os.remove(OUTBOX)
+        except OSError:
+            pass
+        return
+    left: list[dict] = []
+    sent = 0
+    for payload in pending:
+        try:
+            _tg_post(payload)
+            sent += 1
+        except urllib.error.HTTPError as err:
+            if err.code != 429 and 400 <= err.code < 500:
+                log(f"[warn] outbox drop {err.code}: {str(payload.get('text', ''))[:40]}")
+                continue
+            left.append(payload)
+        except Exception:  # noqa: BLE001
+            left.append(payload)
+    try:
+        if left:
+            tmp = OUTBOX + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.writelines(
+                    json.dumps({"ts": now, "payload": p}, ensure_ascii=False) + "\n"
+                    for p in left
+                )
+            os.replace(tmp, OUTBOX)
+        else:
+            os.remove(OUTBOX)
+        dropped = len(pending) - len(left) - sent
+        if sent or dropped:
+            log(f"[outbox] sent {sent}, dropped {dropped}, left {len(left)}")
+    except OSError as err:
+        log(f"[warn] outbox rewrite failed: {err}")
+
+
+def _plain(text: str) -> str:
+    """去掉 HTML 标签与实体，用于 parse_mode 失败后的降级重发。"""
+    text = re.sub(r"<[^>]*>", "", text)
+    return (text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
+                .replace("&#39;", "'").replace("&amp;", "&"))
 
 
 def tg_send(chat_id: int, text: str, reply_to: int | None = None) -> None:
     payload = {
         "chat_id": chat_id,
         "text": text[:4000],
+        "parse_mode": "HTML",
         "disable_web_page_preview": True,
     }
     if reply_to:
         payload["reply_to_message_id"] = reply_to
     try:
-        http_json(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", payload)
+        _tg_post(payload)
+    except urllib.error.HTTPError as err:
+        if err.code == 400:
+            # HTML 实体不合法时降级成纯文本重发一次
+            payload.pop("parse_mode", None)
+            payload["text"] = _plain(text)[:4000]
+            try:
+                _tg_post(payload)
+            except Exception as err2:  # noqa: BLE001
+                log(f"[warn] tg_send failed (html+plain): {err2}")
+                return
+        elif err.code != 429 and 400 <= err.code < 500:
+            log(f"[warn] tg_send rejected {err.code}: {err}")
+            return
+        else:
+            log(f"[warn] tg_send failed ({err}); queued for retry")
+            _outbox_push(payload)
+            return
     except Exception as err:  # noqa: BLE001
-        print(f"[warn] tg_send failed: {err}", flush=True)
+        log(f"[warn] tg_send failed ({err}); queued for retry")
+        _outbox_push(payload)
+        return
+    log(f"[send] chat_id={chat_id} {_plain(text)[:50]}")
 
 
 def _gh_cli_api(method: str, path: str, payload: dict | None = None):
@@ -126,7 +263,7 @@ def gh_api(method: str, path: str, payload: dict | None = None):
     except urllib.error.HTTPError as err:
         if err.code not in (401, 403):
             raise
-        print(f"[gh] PAT 无权 {method} {path} ({err.code})，改用本机 gh 登录态", flush=True)
+        log(f"[gh] PAT 无权 {method} {path} ({err.code})，改用本机 gh 登录态", flush=True)
         return _gh_cli_api(method, path, payload)
 
 
@@ -197,7 +334,7 @@ def cmd_free(chat_id: int, msg_id: int, arg: str = "") -> None:
     try:
         tg_send(chat_id, format_free_games(), msg_id)
     except Exception as err:  # noqa: BLE001
-        tg_send(chat_id, f"❌ 查询失败\n<code>{err}</code>", msg_id)
+        tg_send(chat_id, f"❌ 查询失败\n<code>{html.escape(str(err))}</code>", msg_id)
 
 
 def cmd_claim(chat_id: int, msg_id: int, arg: str = "") -> None:
@@ -208,7 +345,7 @@ def cmd_claim(chat_id: int, msg_id: int, arg: str = "") -> None:
             skip_reason = _claim_precheck()
         except Exception as err:  # noqa: BLE001
             # fail-open：判断不出来就照常跑，绝不因为检查出错而漏领
-            print(f"[claim] precheck fail-open: {type(err).__name__}: {err}", flush=True)
+            log(f"[claim] precheck fail-open: {type(err).__name__}: {err}", flush=True)
             skip_reason = None
         if skip_reason:
             tg_send(chat_id, skip_reason, msg_id)
@@ -227,7 +364,7 @@ def cmd_claim(chat_id: int, msg_id: int, arg: str = "") -> None:
             msg_id,
         )
     except Exception as err:  # noqa: BLE001
-        tg_send(chat_id, f"❌ 触发失败\n<code>{err}</code>", msg_id)
+        tg_send(chat_id, f"❌ 触发失败\n<code>{html.escape(str(err))}</code>", msg_id)
 
 
 def _latest_run() -> dict:
@@ -310,12 +447,42 @@ def _claim_precheck() -> str | None:
     )
 
 
+RAW_LEDGER_URL = f"https://raw.githubusercontent.com/{REPO}/master/claimed-games.txt"
+
+
+def cmd_claimed(chat_id: int, msg_id: int, arg: str = "") -> None:
+    """查看 claimed-games.txt 台账，可按关键词过滤。"""
+    try:
+        req = urllib.request.Request(RAW_LEDGER_URL, headers={"User-Agent": "epic-bot/1.0"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            text = resp.read().decode("utf-8", "replace")
+    except Exception as err:  # noqa: BLE001
+        tg_send(chat_id, f"❌ 台账读取失败\n<code>{html.escape(str(err))}</code>", msg_id)
+        return
+
+    rows = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+    q = arg.strip()
+    if q:
+        rows = [r for r in rows if q.lower() in r.lower()]
+    if not rows:
+        suffix = f"（过滤：<code>{html.escape(q)}</code>）" if q else ""
+        tg_send(chat_id, f"📭 台账里还没有记录{suffix}", msg_id)
+        return
+
+    shown = rows[-40:]
+    body = "\n".join(html.escape(r) for r in shown)
+    if len(body) > 3300:
+        body = "…（已截断）\n" + body[-3300:]
+    head = f"🗂 <b>已领取台账</b>（共 {len(rows)} 条，显示最近 {len(shown)}）"
+    tg_send(chat_id, f"{head}\n<pre>{body}</pre>", msg_id)
+
+
 def cmd_logs(chat_id: int, msg_id: int, arg: str = "") -> None:
     try:
         run = _latest_run()
         text = fetch_run_log(run["id"])
     except Exception as err:  # noqa: BLE001
-        tg_send(chat_id, f"❌ 日志获取失败\n<code>{err}</code>", msg_id)
+        tg_send(chat_id, f"❌ 日志获取失败\n<code>{html.escape(str(err))}</code>", msg_id)
         return
 
     lines = [_LOG_TS.sub("", _ANSI.sub("", ln)).rstrip() for ln in text.splitlines()]
@@ -349,7 +516,7 @@ def cmd_status(chat_id: int, msg_id: int, arg: str = "") -> None:
         )
         tg_send(chat_id, text, msg_id)
     except Exception as err:  # noqa: BLE001
-        tg_send(chat_id, f"❌ 查询失败\n<code>{err}</code>", msg_id)
+        tg_send(chat_id, f"❌ 查询失败\n<code>{html.escape(str(err))}</code>", msg_id)
 
 
 def cmd_cancel(chat_id: int, msg_id: int, arg: str = "") -> None:
@@ -363,12 +530,13 @@ def cmd_cancel(chat_id: int, msg_id: int, arg: str = "") -> None:
         gh_api("POST", f"/repos/{REPO}/actions/runs/{run['id']}/cancel")
         tg_send(chat_id, f"⛔ 已请求取消 #{run['run_number']}", msg_id)
     except Exception as err:  # noqa: BLE001
-        tg_send(chat_id, f"❌ 取消失败\n<code>{err}</code>", msg_id)
+        tg_send(chat_id, f"❌ 取消失败\n<code>{html.escape(str(err))}</code>", msg_id)
 
 
 HELP_TEXT = (
     "🤖 <b>Epic 领取助手</b>\n\n"
     "/free — 查本周免费游戏（不登录，零风险）\n"
+    "/claimed — 查看已领取台账（/claimed 关键词 可过滤）\n"
     "/claim — 触发领取（已领过会自动跳过）\n"
     "/claim force — 强制重跑\n"
     "/status — 查看最近一次运行状态\n"
@@ -380,7 +548,7 @@ HELP_TEXT = (
     "/account del 序号 — 删除一个账号\n"
     "/account set 邮箱 密码 — 只保留这一个\n"
     "/help — 显示这条帮助\n\n"
-    "中文别名同样可用：/领取 /状态 /日志 /取消 /免费 /账号"
+    "中文别名同样可用：/领取 /状态 /日志 /取消 /免费 /已领 /账号"
 )
 
 ACCOUNTS_FILE = os.path.join(ROOT, ".accounts.json")
@@ -569,7 +737,7 @@ def cmd_account(chat_id: int, msg_id: int, arg: str = "") -> None:
     try:
         notes = _sync_to_github(items)
     except Exception as err:  # noqa: BLE001
-        tg_send(chat_id, f"⚠️ 已{action}到本地，但同步 GitHub 失败\n<code>{err}</code>", msg_id)
+        tg_send(chat_id, f"⚠️ 已{action}到本地，但同步 GitHub 失败\n<code>{html.escape(str(err))}</code>", msg_id)
         return
     deleted = tg_delete(chat_id, msg_id)
     note = "" if deleted else "\n⚠️ 请手动删除上面那条含密码的消息"
@@ -581,6 +749,7 @@ def cmd_account(chat_id: int, msg_id: int, arg: str = "") -> None:
 ALIASES = {
     "/claim": cmd_claim, "/领取": cmd_claim,
     "/free": cmd_free, "/免费": cmd_free,
+    "/claimed": cmd_claimed, "/已领": cmd_claimed, "/已領": cmd_claimed, "/台账": cmd_claimed,
     "/status": cmd_status, "/状态": cmd_status,
     "/logs": cmd_logs, "/日志": cmd_logs,
     "/cancel": cmd_cancel, "/取消": cmd_cancel,
@@ -604,7 +773,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):  # 静音默认访问日志
-        print(f"[http] {self.address_string()} {fmt % args}", flush=True)
+        log(f"[http] {self.address_string()} {fmt % args}", flush=True)
 
     def _reply(self, code: int, body: bytes = b"ok") -> None:
         self.send_response(code)
@@ -638,20 +807,39 @@ def _handle_update(update: dict) -> None:
     message = update.get("message") or update.get("edited_message") or {}
     chat = message.get("chat") or {}
     chat_id = chat.get("id")
-    text = message.get("text") or ""
+    text = (message.get("text") or "").strip()
+    # 中文输入法常打出全角斜杠 / 全角空格，统一归一化，否则会静默丢弃
+    if text[:1] in ("／", "∕", "⁄"):
+        text = "/" + text[1:]
     if not chat_id or not text.startswith("/"):
         return
+    head = text.split()[0][:40]
+    body = "" if head.lower() in ("/account", "/账号", "/帳號", "/account@epic_news_sign_auto_bot") else text[:120]
     if ALLOWED_CHATS and chat_id not in ALLOWED_CHATS:
-        print(f"[deny] chat_id={chat_id}", flush=True)
+        log(f"[deny] chat_id={chat_id} cmd={head}")
         return
+    log(f"[cmd] chat_id={chat_id} {head}{(' | ' + body) if body else ''}")
     dispatch_command(chat_id, message.get("message_id"), text)
+
+
+def _run_handler(update: dict) -> None:
+    try:
+        _handle_update(update)
+    except Exception as err:  # noqa: BLE001
+        log(f"[handler] {type(err).__name__}: {err}")
 
 
 def poll_forever() -> None:
     """long polling：不需要公网地址、不需要隧道、不需要域名。"""
-    http_json(f"https://api.telegram.org/bot{TG_TOKEN}/deleteWebhook", {"drop_pending_updates": False})
-    me = http_json(f"https://api.telegram.org/bot{TG_TOKEN}/getMe")["result"]
-    print(f"polling as @{me.get('username')} (long polling, no tunnel needed)", flush=True)
+    while True:
+        try:
+            http_json(f"https://api.telegram.org/bot{TG_TOKEN}/deleteWebhook", {"drop_pending_updates": False})
+            me = http_json(f"https://api.telegram.org/bot{TG_TOKEN}/getMe")["result"]
+            break
+        except Exception as err:  # noqa: BLE001
+            log(f"[startup] 连接 Telegram 失败（{err}），10s 后重试")
+            time.sleep(10)
+    log(f"polling as @{me.get('username')} (long polling, no tunnel needed)")
 
     offset = 0
     while True:
@@ -660,27 +848,40 @@ def poll_forever() -> None:
                 f"https://api.telegram.org/bot{TG_TOKEN}/getUpdates"
                 f"?timeout=50&offset={offset}&allowed_updates=%5B%22message%22%5D"
             )
-            data = http_json(url, timeout=70)
-        except Exception as err:  # noqa: BLE001
-            print(f"[poll] error: {err}; retry in 5s", flush=True)
+            data = http_json(url, timeout=70, retries=2)
+        except urllib.error.HTTPError as err:
+            if err.code == 409:
+                log("[poll] 409 另一个 poller 在抢通道，5s 后重试")
+            else:
+                log(f"[poll] error: {err}; retry in 5s")
             time.sleep(5)
             continue
+        except Exception as err:  # noqa: BLE001
+            log(f"[poll] error: {err}; retry in 5s")
+            time.sleep(5)
+            continue
+        _flush_outbox()
         for update in data.get("result") or []:
             offset = update["update_id"] + 1
-            threading.Thread(target=_handle_update, args=(update,), daemon=True).start()
+            threading.Thread(target=_run_handler, args=(update,), daemon=True).start()
 
 
 def main() -> None:
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+    except OSError:
+        pass
+    log(f"启动：日志写入 {LOG_PATH}")
     if not TG_TOKEN:
         raise SystemExit("缺少 TG_TOKEN（见 .env.example）")
     if not GH_TOKEN:
-        print("[warn] GH_TOKEN 为空：/claim /status /cancel 会失败，/free 仍可用", flush=True)
+        log("[warn] GH_TOKEN 为空：/claim /status /cancel 会失败，/free 仍可用", flush=True)
     if not ALLOWED_CHATS:
-        print("[warn] ALLOWED_CHAT_ID 为空，任何人都能控制这个 bot", flush=True)
+        log("[warn] ALLOWED_CHAT_ID 为空，任何人都能控制这个 bot", flush=True)
 
     if BOT_MODE == "webhook":
         server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-        print(f"webhook mode, listening on 127.0.0.1:{PORT}", flush=True)
+        log(f"webhook mode, listening on 127.0.0.1:{PORT}", flush=True)
         server.serve_forever()
     else:
         poll_forever()

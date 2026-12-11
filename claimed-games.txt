@@ -1,0 +1,2 @@
+# date | account | game | status | url
+2026-12-11 16:14 | yi***@gmail.com | Skull and Bones Deluxe Edition | 已领取 | https://store.epicgames.com/en-US/p/skull-and-bones--deluxe-edition
