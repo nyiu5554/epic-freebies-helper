@@ -54,7 +54,10 @@ TIMEZONE = timezone("Asia/Shanghai")
 RATE_LIMITED_OUTCOME = "rate_limited"
 
 # 已领取台账：仓库根目录的 claimed-games.txt，由 workflow 提交回仓库
-CLAIM_LEDGER_PATH = Path(os.getenv("CLAIM_LEDGER_PATH", "claimed-games.txt"))
+CLAIM_LEDGER_PATH = Path(
+    os.getenv("CLAIM_LEDGER_PATH")
+    or (Path(__file__).resolve().parent.parent / "claimed-games.txt")
+)
 
 
 def _record_claims_to_ledger(summary, account_label: str | None) -> None:
